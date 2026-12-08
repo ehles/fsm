@@ -129,24 +129,43 @@ type Callbacks map[string]Callback
 // to the pseudo random nature of Go maps. No checking for multiple keys is
 // currently performed.
 func NewFSM(initial string, events []EventDesc, callbacks map[string]Callback) *FSM {
+	return CompileEvents(events).NewFSM(initial, callbacks)
+}
+
+// TransitionTable contains immutable event definitions shared by independent FSMs.
+type TransitionTable struct {
+	transitions map[eKey]string
+	events      map[string]bool
+	states      map[string]bool
+}
+
+// CompileEvents copies the transition definitions. Subsequent changes to events
+// do not affect the table or FSMs created from it.
+func CompileEvents(events []EventDesc) *TransitionTable {
+	table := &TransitionTable{
+		transitions: make(map[eKey]string),
+		events:      make(map[string]bool),
+		states:      make(map[string]bool),
+	}
+	for _, e := range events {
+		for _, src := range e.Src {
+			table.transitions[eKey{e.Name, src}] = e.Dst
+			table.states[src] = true
+			table.states[e.Dst] = true
+		}
+		table.events[e.Name] = true
+	}
+	return table
+}
+
+// NewFSM creates a machine with its own callbacks, state, metadata, and locks.
+func (table *TransitionTable) NewFSM(initial string, callbacks map[string]Callback) *FSM {
 	f := &FSM{
 		transitionerObj: &transitionerStruct{},
 		current:         initial,
-		transitions:     make(map[eKey]string),
+		transitions:     table.transitions,
 		callbacks:       make(map[cKey]Callback),
 		metadata:        make(map[string]interface{}),
-	}
-
-	// Build transition map and store sets of all events and states.
-	allEvents := make(map[string]bool)
-	allStates := make(map[string]bool)
-	for _, e := range events {
-		for _, src := range e.Src {
-			f.transitions[eKey{e.Name, src}] = e.Dst
-			allStates[src] = true
-			allStates[e.Dst] = true
-		}
-		allEvents[e.Name] = true
 	}
 
 	// Map all callbacks to events/states.
@@ -160,7 +179,7 @@ func NewFSM(initial string, events []EventDesc, callbacks map[string]Callback) *
 			if target == "event" {
 				target = ""
 				callbackType = callbackBeforeEvent
-			} else if _, ok := allEvents[target]; ok {
+			} else if _, ok := table.events[target]; ok {
 				callbackType = callbackBeforeEvent
 			}
 		case strings.HasPrefix(name, "leave_"):
@@ -168,7 +187,7 @@ func NewFSM(initial string, events []EventDesc, callbacks map[string]Callback) *
 			if target == "state" {
 				target = ""
 				callbackType = callbackLeaveState
-			} else if _, ok := allStates[target]; ok {
+			} else if _, ok := table.states[target]; ok {
 				callbackType = callbackLeaveState
 			}
 		case strings.HasPrefix(name, "enter_"):
@@ -176,7 +195,7 @@ func NewFSM(initial string, events []EventDesc, callbacks map[string]Callback) *
 			if target == "state" {
 				target = ""
 				callbackType = callbackEnterState
-			} else if _, ok := allStates[target]; ok {
+			} else if _, ok := table.states[target]; ok {
 				callbackType = callbackEnterState
 			}
 		case strings.HasPrefix(name, "after_"):
@@ -184,14 +203,14 @@ func NewFSM(initial string, events []EventDesc, callbacks map[string]Callback) *
 			if target == "event" {
 				target = ""
 				callbackType = callbackAfterEvent
-			} else if _, ok := allEvents[target]; ok {
+			} else if _, ok := table.events[target]; ok {
 				callbackType = callbackAfterEvent
 			}
 		default:
 			target = name
-			if _, ok := allStates[target]; ok {
+			if _, ok := table.states[target]; ok {
 				callbackType = callbackEnterState
-			} else if _, ok := allEvents[target]; ok {
+			} else if _, ok := table.events[target]; ok {
 				callbackType = callbackAfterEvent
 			}
 		}
